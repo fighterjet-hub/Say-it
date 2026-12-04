@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Say It</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #e7ded1;
+      color: #33223a;
+      font: 16px / 1.4 system-ui, sans-serif;
+    }
+    main {
+      max-width: 430px;
+      min-height: 100dvh;
+      margin: auto;
+      background: #fff8ea;
+    }
+    header {
+      padding: 12px 20px;
+      background: #52335f;
+      color: #fff8ea;
+    }
+    h1 { margin: 0; font-size: 22px; }
+    .content { padding: 16px; }
+    .word-card {
+      margin: 0 0 14px;
+      padding: 17px 10px 20px;
+      text-align: center;
+      background: #ffdf91;
+      border-radius: 5px 5px 18px 18px;
+      border-top: 4px solid #b56d20;
+    }
+    h2 { margin: 0; font-size: clamp(24px, 7vw, 33px); }
+    .korean { display: block; margin-bottom: 3px; font-size: 25px; font-weight: 600; }
+    .voice-picker {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin-bottom: 12px;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    #voice-picker {
+      flex: 1;
+      min-width: 0;
+      min-height: 44px;
+      padding: 4px 8px;
+      border: 1px solid #52335f;
+      border-radius: 8px;
+      background: #fff8ea;
+      color: #33223a;
+      font: inherit;
+    }
+    button { font: inherit; font-weight: 700; cursor: pointer; }
+    :is(button, select):focus-visible { outline: 3px solid #33223a; outline-offset: 4px; }
+    .speech-buttons {
+      display: flex;
+      justify-content: center;
+      gap: 16px;
+      margin-bottom: 14px;
+    }
+    .speech-buttons button {
+      display: grid;
+      place-content: center;
+      gap: 2px;
+      width: 86px;
+      height: 86px;
+      border: 0;
+      border-radius: 50%;
+      background: #52335f;
+      color: #fff8ea;
+    }
+    #slow {
+      background: #ffdf91;
+      color: #33223a;
+      border: 1px solid #b56d20;
+    }
+    #listen { background: #80464b; }
+    #listen:disabled { font-size: 14px; }
+    .speech-buttons span { font-size: 23px; }
+    .speech-buttons button:disabled { opacity: .72; cursor: default; }
+    .result {
+      padding: 12px;
+      border: 1px solid #ccb9d1;
+      border-radius: 12px;
+      background: #f5edf8;
+    }
+    pre {
+      margin: 0;
+      font: 14px / 1.35 system-ui, sans-serif;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    #copy {
+      min-height: 44px;
+      margin-top: 8px;
+      padding: 5px 12px;
+      border: 1px solid #52335f;
+      border-radius: 8px;
+      background: #fff8ea;
+      color: #52335f;
+    }
+    #copy-status { font-size: 14px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><h1>Say It</h1></header>
+    <div class="content">
+      <section class="word-card" aria-labelledby="word">
+        <span class="korean" lang="ko" id="korean"></span>
+        <h2 id="word"></h2>
+      </section>
+      <label class="voice-picker">
+        Korean voice
+        <select id="voice-picker"></select>
+      </label>
+      <div class="speech-buttons">
+        <button id="say" type="button"><span aria-hidden="true">🔊</span>Say it</button>
+        <button id="slow" type="button"><span aria-hidden="true">🐢</span>Slow</button>
+        <button id="listen" type="button"><span aria-hidden="true">🎤</span><strong id="listen-label">Listen</strong></button>
+      </div>
+      <section class="result" aria-label="Result card">
+        <pre id="result" aria-live="polite"></pre>
+      </section>
+      <button id="copy" type="button">Copy result</button>
+      <span id="copy-status" role="status"></span>
+    </div>
+  </main>
+  <script>
+    const LANG = "ko-KR";
+    const WORDS = [
+      { word: "annyeonghaseyo", meaning: "hello", spoken: "안녕하세요" }
+    ];
+
+    const PASS_RULE = "Listen to my pronunciation and rate it out 100%; give a PASS if I reach 80%; if not say NOT YET";
+    const PASS_MATCH = 80;
+    const LISTEN_LIMIT = 10000;
+    const NOTHING_HEARD = "I heard nothing — click 🎤 and say the word once, clearly";
+    const firstWord = WORDS[0];
+    const speech = window.speechSynthesis;
+    const sayButton = document.querySelector("#say");
+    const slowButton = document.querySelector("#slow");
+    const listenButton = document.querySelector("#listen");
+    const listenLabel = document.querySelector("#listen-label");
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const voicePicker = document.querySelector("#voice-picker");
+    const result = document.querySelector("#result");
+    const copyStatus = document.querySelector("#copy-status");
+    let voices = [];
+    let heard = "";
+    let speechProblem = "";
+    let problem = "";
+    let match = null;
+    let currentSpeech = null;
+    let currentListening = null;
+    let pickedVoice = "";
+
+    document.querySelector("#word").textContent = firstWord.word;
+    document.querySelector("#korean").textContent = firstWord.spoken;
+
+    function showResult() {
+      const lines = [
+        "RESULT CARD · Goal 3 · SCORE",
+        "word: " + firstWord.word,
+        "I heard: " + (heard || "—"),
+        "match: " + (match === null ? "—" : match + "%")
+      ];
+      const currentProblem = speechProblem || problem;
+      if (currentProblem) lines.push("problem: " + currentProblem);
+      const passed = match !== null && match >= PASS_MATCH;
+      lines.push("PASS rule: " + PASS_RULE, passed && !currentProblem ? "→ PASS" : "→ NOT YET");
+      result.textContent = lines.join("\n");
+      copyStatus.textContent = "";
+    }
+
+    function refreshVoices() {
+      const language = LANG.split("-")[0].toLowerCase();
+      voices = (speech ? speech.getVoices() : []).filter(voice =>
+        voice.lang.toLowerCase().split(/[-_]/)[0] === language
+      );
+      const options = voices.map(voice => new Option(voice.name, voice.voiceURI));
+      const automaticLabel = voices.length ? "Automatic" : "No Korean voices found";
+      voicePicker.replaceChildren(new Option(automaticLabel, ""), ...options);
+      voicePicker.value = voices.some(voice => voice.voiceURI === pickedVoice) ? pickedVoice : "";
+      voicePicker.disabled = !voices.length || Boolean(currentSpeech);
+    }
+
+    if (speech) {
+      speech.addEventListener("voiceschanged", () => {
+        refreshVoices();
+        if (voices.length && speechProblem === "no voice for Korean on this computer") speechProblem = "";
+        showResult();
+      });
+    }
+    refreshVoices();
+    showResult();
+
+    voicePicker.addEventListener("change", () => {
+      pickedVoice = voicePicker.value;
+      showResult();
+    });
+
+    function sayWord(rate) {
+      if (currentSpeech || currentListening) return;
+      refreshVoices();
+      speechProblem = "";
+      const normalVoice = voices.find(item => item.lang.toLowerCase() === LANG.toLowerCase()) || voices[0];
+      const alternateVoice = rate < 1 && voices.find(item => item !== normalVoice);
+      const selectedVoice = voices.find(item => item.voiceURI === pickedVoice);
+      const voice = selectedVoice || alternateVoice || normalVoice;
+      if (!voice) {
+        speechProblem = "no voice for Korean on this computer";
+        showResult();
+        return;
+      }
+
+      const spokenWord = new SpeechSynthesisUtterance(firstWord.spoken);
+      spokenWord.lang = voice.lang;
+      spokenWord.voice = voice;
+      spokenWord.rate = rate;
+      currentSpeech = spokenWord;
+      sayButton.disabled = true;
+      slowButton.disabled = true;
+      listenButton.disabled = true;
+      voicePicker.disabled = true;
+      showResult();
+
+      function finish(succeeded) {
+        speechProblem = succeeded ? "" : "I could not play the word — tap a speech button to try again";
+        currentSpeech = null;
+        sayButton.disabled = false;
+        slowButton.disabled = false;
+        listenButton.disabled = false;
+        voicePicker.disabled = !voices.length;
+        showResult();
+      }
+      spokenWord.onend = () => finish(true);
+      spokenWord.onerror = () => finish(false);
+      try {
+        speech.speak(spokenWord);
+      } catch {
+        finish(false);
+      }
+    }
+
+    sayButton.addEventListener("click", () => sayWord(1));
+    slowButton.addEventListener("click", () => sayWord(0.5));
+
+    function cleanWord(text) {
+      return text.normalize("NFKC").toLowerCase().replace(/[\p{P}\s]/gu, "");
+    }
+
+    function matchPercent(heardWord, target) {
+      const heardLetters = Array.from(heardWord);
+      const targetLetters = Array.from(cleanWord(target));
+      let previous = targetLetters.map((_, index) => index + 1);
+      previous.unshift(0);
+
+      for (const [row, letter] of heardLetters.entries()) {
+        const current = [row + 1];
+        for (const [column, targetLetter] of targetLetters.entries()) {
+          const replaceCost = letter === targetLetter ? 0 : 1;
+          current.push(Math.min(
+            previous[column + 1] + 1,
+            current[column] + 1,
+            previous[column] + replaceCost
+          ));
+        }
+        previous = current;
+      }
+
+      const longest = Math.max(heardLetters.length, targetLetters.length);
+      return Math.round(100 * (longest - previous[targetLetters.length]) / longest);
+    }
+
+    listenButton.addEventListener("click", () => {
+      if (currentSpeech || currentListening) return;
+      const deadline = performance.now() + LISTEN_LIMIT;
+      heard = "";
+      match = null;
+      speechProblem = "";
+      problem = "";
+      if (!Recognition) {
+        problem = "this browser can't listen — use Chrome";
+        showResult();
+        return;
+      }
+
+      const recognition = new Recognition();
+      recognition.lang = LANG;
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      currentListening = recognition;
+      sayButton.disabled = true;
+      slowButton.disabled = true;
+      listenButton.disabled = true;
+      listenLabel.textContent = "Listening…";
+      showResult();
+
+      function finish(message = "", transcript = "") {
+        if (currentListening !== recognition) return;
+        clearTimeout(timer);
+        currentListening = null;
+        problem = message;
+        heard = transcript.replace(/\s+/g, " ").trim();
+        const word = cleanWord(heard);
+        if (!problem) {
+          match = Math.max(matchPercent(word, firstWord.spoken), matchPercent(word, firstWord.word));
+        }
+        sayButton.disabled = false;
+        slowButton.disabled = false;
+        listenButton.disabled = false;
+        listenLabel.textContent = "Listen";
+        showResult();
+      }
+
+      function timeOut() {
+        finish(NOTHING_HEARD);
+        recognition.abort();
+      }
+
+      const timer = setTimeout(timeOut, Math.max(0, deadline - performance.now()));
+      recognition.onresult = event => {
+        if (currentListening !== recognition) return;
+        if (performance.now() > deadline) {
+          timeOut();
+          return;
+        }
+        const transcript = event.results[event.resultIndex][0].transcript.trim();
+        finish(transcript ? "" : NOTHING_HEARD, transcript);
+      };
+      recognition.onend = () => finish(NOTHING_HEARD);
+      recognition.onerror = event => {
+        const micBlocked = location.protocol === "file:"
+          ? "mic blocked — refresh the page (round arrow), click 🎤, choose Allow while visiting the site"
+          : "mic blocked — click the icon left of the address, Site settings, Microphone, Allow, then reload";
+        const messages = {
+          "not-allowed": micBlocked,
+          "service-not-allowed": micBlocked,
+          "audio-capture": "no microphone — plug in headphones with a mic",
+          "no-speech": NOTHING_HEARD
+        };
+        finish(messages[event.error] || "I couldn't listen — click 🎤 to try again");
+      };
+      try {
+        recognition.start();
+      } catch {
+        finish("I couldn't start listening — click 🎤 to try again");
+      }
+    });
+
+    document.querySelector("#copy").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(result.textContent);
+        copyStatus.textContent = "Copied";
+      } catch {
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(result);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        copyStatus.textContent = "Result selected. Press Ctrl+C or ⌘C to copy.";
+      }
+    });
+  </script>
+</body>
+</html>
