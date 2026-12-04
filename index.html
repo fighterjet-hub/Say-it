@@ -25,6 +25,7 @@
     }
     h1 { margin: 0; font-size: 22px; }
     .content { padding: 16px; }
+    #deck-position { margin: 0 0 6px; font-size: 14px; font-weight: 700; }
     .word-card {
       margin: 0 0 14px;
       padding: 17px 10px 20px;
@@ -35,6 +36,8 @@
     }
     h2 { margin: 0; font-size: clamp(24px, 7vw, 33px); }
     .korean { display: block; margin-bottom: 3px; font-size: 25px; font-weight: 600; }
+    .korean[hidden] { display: none; }
+    #meaning { margin: 4px 0 0; font-size: 15px; }
     .voice-picker {
       display: flex;
       align-items: center;
@@ -82,6 +85,16 @@
     #listen:disabled { font-size: 14px; }
     .speech-buttons span { font-size: 23px; }
     .speech-buttons button:disabled { opacity: .72; cursor: default; }
+    .deck-buttons { display: flex; justify-content: center; gap: 10px; margin: -6px 0 12px; }
+    .deck-buttons button {
+      min-height: 44px;
+      padding: 4px 14px;
+      border: 1px solid #52335f;
+      border-radius: 8px;
+      background: #fff8ea;
+      color: #52335f;
+    }
+    .deck-buttons button:disabled { opacity: .6; cursor: default; }
     .result {
       padding: 12px;
       border: 1px solid #ccb9d1;
@@ -110,9 +123,11 @@
   <main>
     <header><h1>Say It</h1></header>
     <div class="content">
+      <p id="deck-position" aria-live="polite"></p>
       <section class="word-card" aria-labelledby="word">
-        <span class="korean" lang="ko" id="korean"></span>
-        <h2 id="word"></h2>
+        <h2 id="word" lang="ko"></h2>
+        <span class="korean" id="reading" hidden></span>
+        <p id="meaning"></p>
       </section>
       <label class="voice-picker">
         Korean voice
@@ -123,6 +138,10 @@
         <button id="slow" type="button"><span aria-hidden="true">🐢</span>Slow</button>
         <button id="listen" type="button"><span aria-hidden="true">🎤</span><strong id="listen-label">Listen</strong></button>
       </div>
+      <div class="deck-buttons">
+        <button id="next" type="button">Next</button>
+        <button id="next-day" type="button">Next day</button>
+      </div>
       <section class="result" aria-label="Result card">
         <pre id="result" aria-live="polite"></pre>
       </section>
@@ -130,22 +149,32 @@
       <span id="copy-status" role="status"></span>
     </div>
   </main>
+  <script src="packs/ko.js"></script>
   <script>
-    const LANG = "ko-KR";
+    const PACK_CODE = "ko";
+    const pack = window.SAYIT_PACKS?.[PACK_CODE];
+    const LANG = pack?.speech_lang || "ko-KR";
     const WORDS = [
       { word: "annyeonghaseyo", meaning: "hello", spoken: "안녕하세요" }
     ];
 
-    const PASS_RULE = "Listen to my pronunciation and rate it out 100%; give a PASS if I reach 80%; if not say NOT YET";
+    const PASS_RULE = 'after a reload the result card shows Day 1, this word\'s best % and a deck line like "PASS on 3 of 10"; PASS when 5 of today\'s 10 words are 80 % or more.';
     const PASS_MATCH = 80;
+    const WORDS_PER_DAY = 10;
+    const PASS_WORDS = 5;
+    const SCORE_KEY = "say-it-scores";
+    const DAY_KEY = "say-it-day:" + PACK_CODE;
+    const rankedWords = [...(pack?.words || [])].sort((a, b) => a.rank - b.rank);
+    const lastDay = Math.floor(rankedWords.length / WORDS_PER_DAY);
     const LISTEN_LIMIT = 10000;
     const NOTHING_HEARD = "I heard nothing — click 🎤 and say the word once, clearly";
-    const firstWord = WORDS[0];
     const speech = window.speechSynthesis;
     const sayButton = document.querySelector("#say");
     const slowButton = document.querySelector("#slow");
     const listenButton = document.querySelector("#listen");
     const listenLabel = document.querySelector("#listen-label");
+    const nextButton = document.querySelector("#next");
+    const nextDayButton = document.querySelector("#next-day");
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     const voicePicker = document.querySelector("#voice-picker");
     const result = document.querySelector("#result");
@@ -158,21 +187,96 @@
     let currentSpeech = null;
     let currentListening = null;
     let pickedVoice = "";
+    let scores = readScores();
+    let day = 1;
+    let wordIndex = 0;
+    let storageProblem = "";
+    try {
+      const saved = JSON.parse(localStorage.getItem(DAY_KEY));
+      if (Number.isInteger(saved?.day) && saved.day >= 1 && saved.day <= lastDay) {
+        day = saved.day;
+        if (Number.isInteger(saved.wordIndex) && saved.wordIndex >= 0 && saved.wordIndex < WORDS_PER_DAY) {
+          wordIndex = saved.wordIndex;
+        }
+      }
+    } catch {
+      storageProblem = "this browser can't save your progress";
+    }
 
-    document.querySelector("#word").textContent = firstWord.word;
-    document.querySelector("#korean").textContent = firstWord.spoken;
+    function readScores() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(SCORE_KEY));
+        return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+      } catch {
+        return {};
+      }
+    }
+
+    function deck() {
+      const start = (day - 1) * WORDS_PER_DAY;
+      return rankedWords.slice(start, start + WORDS_PER_DAY);
+    }
+
+    function currentWord() {
+      return deck()[wordIndex] || {
+        word: WORDS[0].spoken, reading: WORDS[0].word, meaning_en: WORDS[0].meaning
+      };
+    }
+
+    function scoreKey(word) {
+      return PACK_CODE + ":" + word.word;
+    }
+
+    function saveBest(word, score) {
+      const stored = readScores();
+      const key = scoreKey(word);
+      const best = Math.max(scores[key] ?? 0, stored[key] ?? 0, score);
+      scores = { ...scores, ...stored, [key]: best };
+      try {
+        localStorage.setItem(SCORE_KEY, JSON.stringify(scores));
+        storageProblem = "";
+      } catch {
+        storageProblem = "this browser can't save your best scores";
+      }
+    }
+
+    function showWord() {
+      const word = currentWord();
+      document.querySelector("#deck-position").textContent = lastDay
+        ? `Day ${day} · word ${wordIndex + 1} of ${WORDS_PER_DAY}`
+        : "";
+      document.querySelector("#word").textContent = word.word;
+      const reading = document.querySelector("#reading");
+      reading.textContent = word.reading || "";
+      reading.hidden = !word.reading;
+      document.querySelector("#meaning").textContent = word.meaning_en || "";
+      heard = "";
+      match = null;
+      problem = "";
+      speechProblem = "";
+      showResult();
+    }
 
     function showResult() {
+      const best = scores[scoreKey(currentWord())];
+      const passedWords = deck().filter(word => scores[scoreKey(word)] >= PASS_MATCH).length;
+      const passed = passedWords >= PASS_WORDS;
+      const busy = Boolean(currentSpeech || currentListening);
+      nextButton.disabled = busy || !lastDay;
+      nextDayButton.disabled = busy || !passed || day >= lastDay;
       const lines = [
-        "RESULT CARD · Goal 3 · SCORE",
-        "word: " + firstWord.word,
+        "RESULT CARD · Goal 4 · MY DECK",
+        "word: " + currentWord().word,
         "I heard: " + (heard || "—"),
-        "match: " + (match === null ? "—" : match + "%")
+        "match: " + (match === null ? "—" : match + "%"),
+        "day: Day " + day,
+        "best: " + (best === undefined ? "—" : best + "%"),
+        "deck: PASS on " + passedWords + " of " + WORDS_PER_DAY
       ];
-      const currentProblem = speechProblem || problem;
+      const currentProblem = !lastDay ? "Korean pack missing — keep packs/ko.js in your class folder"
+        : speechProblem || problem || storageProblem;
       if (currentProblem) lines.push("problem: " + currentProblem);
-      const passed = match !== null && match >= PASS_MATCH;
-      lines.push("PASS rule: " + PASS_RULE, passed && !currentProblem ? "→ PASS" : "→ NOT YET");
+      lines.push("PASS rule: " + PASS_RULE, passed ? "→ PASS" : "→ NOT YET");
       result.textContent = lines.join("\n");
       copyStatus.textContent = "";
     }
@@ -197,7 +301,30 @@
       });
     }
     refreshVoices();
-    showResult();
+    showWord();
+
+    nextButton.addEventListener("click", () => {
+      if (nextButton.disabled) return;
+      wordIndex = (wordIndex + 1) % WORDS_PER_DAY;
+      savePosition();
+      showWord();
+    });
+
+    nextDayButton.addEventListener("click", () => {
+      if (nextDayButton.disabled) return;
+      day += 1;
+      wordIndex = 0;
+      savePosition();
+      showWord();
+    });
+
+    function savePosition() {
+      try {
+        localStorage.setItem(DAY_KEY, JSON.stringify({ day, wordIndex }));
+      } catch {
+        storageProblem = "this browser can't save your place";
+      }
+    }
 
     voicePicker.addEventListener("change", () => {
       pickedVoice = voicePicker.value;
@@ -218,7 +345,7 @@
         return;
       }
 
-      const spokenWord = new SpeechSynthesisUtterance(firstWord.spoken);
+      const spokenWord = new SpeechSynthesisUtterance(currentWord().word);
       spokenWord.lang = voice.lang;
       spokenWord.voice = voice;
       spokenWord.rate = rate;
@@ -309,7 +436,10 @@
         heard = transcript.replace(/\s+/g, " ").trim();
         const word = cleanWord(heard);
         if (!problem) {
-          match = Math.max(matchPercent(word, firstWord.spoken), matchPercent(word, firstWord.word));
+          const target = currentWord();
+          match = matchPercent(word, target.word);
+          if (target.reading) match = Math.max(match, matchPercent(word, target.reading));
+          if (lastDay) saveBest(target, match);
         }
         sayButton.disabled = false;
         slowButton.disabled = false;
